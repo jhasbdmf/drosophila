@@ -17,3 +17,6 @@ sympy==1.13.1
 torch
 torchvision
 scikit-learn
+
+torchaudio
+snntorch
