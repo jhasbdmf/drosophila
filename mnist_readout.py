@@ -1,5 +1,6 @@
 import sys
 import os
+import multiprocessing
 import numpy as np
 import pandas as pd
 import torch
@@ -7,6 +8,7 @@ from torchvision import datasets, transforms
 from pathlib import Path
 from datetime import datetime
 import pickle
+from joblib import Parallel, delayed
 
 from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
@@ -31,11 +33,9 @@ def parse_annotations(path_tsv):
     if 'root_id' in df.columns:
         df['root_id'] = df['root_id'].astype(str).str.split('.').str[0]
         
-    # Find sensory neurons where cell_type is explicitly 'R1-6'
     sensory_mask = df['cell_type'].astype(str).str.strip() == 'R1-6'
     sensory_neurons = df.loc[sensory_mask, 'root_id'].tolist()
     
-    # Find LC11 neurons
     lc11_mask = df['cell_type'].astype(str).str.contains('LC11', case=False, na=False) | \
                 df['hemibrain_type'].astype(str).str.contains('LC11', case=False, na=False)
     lc11_neurons = df.loc[lc11_mask, 'root_id'].tolist()
@@ -49,13 +49,11 @@ def mnist_to_poisson_rates(image_tensor, sensory_ids, df_comp_index, max_rate=40
     """Flattens a 28x28 MNIST image (784 pixels) and maps pixels 1-to-1 
     to R1-6 sensory neurons that actually exist in the completeness dataframe index.
     """
-    flat_img = image_tensor.view(-1).numpy() # Exactly 784 pixels
+    flat_img = image_tensor.view(-1).numpy()
     flat_img = flat_img / 255.0
     
-    # Filter sensory_ids to ONLY those present in the connectome completeness index
     valid_sensory_ids = [sid for sid in sensory_ids if sid in df_comp_index]
     
-    # Use a fixed random generator with a seed to pick up to 784 valid sensory neurons
     subset_rng = np.random.default_rng(seed=42)
     if len(valid_sensory_ids) >= 784:
         selected_sensory_ids = subset_rng.choice(valid_sensory_ids, 784, replace=False).tolist()
@@ -96,19 +94,24 @@ def run_mnist_trial_with_membrane_capture(exc_rates, slnc, path_comp, path_con, 
             
     syn = silence([flyid2i[s] for s in slnc if s in flyid2i], syn)
     
-    # MEMORY OPTIMIZATION: Only record state monitor for LC11 neuron indices!
     lc11_indices = [flyid2i[lc_id] for lc_id in lc11_ids if lc_id in flyid2i]
     state_mon = StateMonitor(neu, 'v', record=lc11_indices)
     
     net = Network(neu, syn, spk_mon, state_mon, *pois)
     net.run(duration=params['t_run'])
     
-    # Extract final membrane potentials for LC11 neurons directly
-    final_v_matrix = state_mon.v / mV  # Shape: (len(lc11_indices), time_steps)
+    final_v_matrix = state_mon.v / mV  
     final_v_array = final_v_matrix[:, -1]
     
     v_dict = {lc11_ids[idx]: final_v_array[idx] for idx in range(len(lc11_indices))}
     return v_dict
+
+def process_single_train_image(img, y_label, sensory_ids, df_comp_index, path_comp, path_con, params, lc11_ids):
+    """Helper worker function for parallel image processing."""
+    exc_rates = mnist_to_poisson_rates(img, sensory_ids, df_comp_index, max_rate=params['r_poi'])
+    v_dict = run_mnist_trial_with_membrane_capture(exc_rates, [], path_comp, path_con, params, lc11_ids)
+    features = [v_dict.get(lc_id, params['v_0']/mV) for lc_id in lc11_ids]
+    return features
 
 def get_diverse_samples(dataset, n_samples, rng=None):
     """Grabs a set of indices ensuring a diverse spread of different digit classes."""
@@ -135,6 +138,11 @@ def get_diverse_samples(dataset, n_samples, rng=None):
     return imgs, lbls
 
 def main():
+    # Automatically detect available CPUs and assign 80% to parallel execution
+    total_cpus = os.cpu_count() or 1
+    n_jobs = max(1, int(total_cpus * 0.8))
+    print(f">>> Detected {total_cpus} available CPU cores. Utilizing {n_jobs} cores (80%) for parallel training.")
+
     # Configuration parameters for subset sizes
     n_train = 10
     n_test = 10
@@ -148,12 +156,12 @@ def main():
     readouts_dir = Path("readouts")
     readouts_dir.mkdir(exist_ok=True)
     
-    # Configure parameters optimized for multi-hop propagation
+    # Configure parameters
     params = default_params.copy()
     params['n_run'] = 1           
-    params['t_run'] = 600 * ms    # Extended duration to 600 ms for 3-hop signal traversal
-    params['r_poi'] = 400 * Hz    # Increased input firing rate
-    params['f_poi'] = 600         # Increased synaptic weight scaling factor
+    params['t_run'] = 600 * ms    
+    params['r_poi'] = 400 * Hz    
+    params['f_poi'] = 600         
     
     # 1. Parse annotations
     sensory_ids, lc11_ids = parse_annotations(path_tsv)
@@ -161,11 +169,10 @@ def main():
     if not sensory_ids or not lc11_ids:
         raise ValueError("Sensory or LC11 neuron lists are empty! Check annotation filters and column names.")
 
-    # Pre-load completeness index for active valid sensory filtering
     df_comp_temp = pd.read_csv(path_comp, index_col=0)
     df_comp_index = df_comp_temp.index.astype(str).str.split('.').str[0]
 
-    # 2. Load MNIST dataset and sample diverse test subset using an ISOLATED local random generator (Seed 42)
+    # 2. Load MNIST dataset and sample diverse test subset (Seed 42)
     print(f">>> Loading MNIST dataset and sampling {n_test} test images (with isolated test seed)...")
     test_rng = np.random.default_rng(42)
     
@@ -174,28 +181,23 @@ def main():
     X_test_imgs, y_test = get_diverse_samples(test_dataset, n_test, rng=test_rng)
     print(f"    Test labels distribution: {np.bincount(y_test)}")
 
-    # ALWAYS TRAIN FROM SCRATCH (Ignoring past checkpoints during startup)
     print(">>> Forcing training of a new readout model from scratch...")
 
-    # Load training dataset (Unseeded dynamic sampling)
     train_dataset = datasets.MNIST(root='./data', train=True, download=True, transform=transform)
     X_train_imgs, y_train = get_diverse_samples(train_dataset, n_train)
     print(f"    Train labels distribution: {np.bincount(y_train)}")
     
-    # 3. Simulate Train Set
-    print(f">>> Simulating Brian 2 network for {n_train} MNIST Train images (t_run = {params['t_run']})...")
-    X_train_features = []
-    for idx, img in enumerate(X_train_imgs):
-        print(f"    Processing train image {idx+1}/{n_train} (Label: {y_train[idx]})")
-        exc_rates = mnist_to_poisson_rates(img, sensory_ids, df_comp_index, max_rate=params['r_poi'])
-        v_dict = run_mnist_trial_with_membrane_capture(exc_rates, [], path_comp, path_con, params, lc11_ids)
-        
-        features = [v_dict.get(lc_id, params['v_0']/mV) for lc_id in lc11_ids]
-        X_train_features.append(features)
-        
-    X_train_features = np.array(X_train_features)
+    # 3. Simulate Train Set in Parallel across 80% of CPU cores
+    print(f">>> Simulating Brian 2 network for {n_train} MNIST Train images in parallel using {n_jobs} cores...")
     
-    # Diagnostic feature check
+    results = Parallel(n_jobs=n_jobs, backend='loky', verbose=10)(
+        delayed(process_single_train_image)(
+            X_train_imgs[idx], y_train[idx], sensory_ids, df_comp_index, path_comp, path_con, params, lc11_ids
+        ) for idx in range(n_train)
+    )
+    
+    X_train_features = np.array(results)
+    
     print("    Feature stats -> Min:", np.min(X_train_features), "| Max:", np.max(X_train_features), "| Mean:", np.mean(X_train_features))
 
     # 4. Train Multinomial Logistic Regression Readout
@@ -214,27 +216,21 @@ def main():
     train_preds = classifier.predict(X_train_scaled)
     print(f"    Train Accuracy: {accuracy_score(y_train, train_preds) * 100:.1f}%")
 
-    # Save checkpoint with timestamp after training
-    readouts_dir = Path("readouts")
-    readouts_dir.mkdir(exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     checkpoint_path = readouts_dir / f"readout_{timestamp}.pkl"
     print(f">>> Saving new readout checkpoint to {checkpoint_path}...")
     with open(checkpoint_path, 'wb') as f:
         pickle.dump({'classifier': classifier, 'scaler': scaler}, f)
 
-    # 5. Simulate & Test Test Set
-    print(f">>> Simulating Brian 2 network for {n_test} MNIST Test images (t_run = {params['t_run']})...")
-    X_test_features = []
-    for idx, img in enumerate(X_test_imgs):
-        print(f"    Processing test image {idx+1}/{n_test} (Label: {y_test[idx]})")
-        exc_rates = mnist_to_poisson_rates(img, sensory_ids, df_comp_index, max_rate=params['r_poi'])
-        v_dict = run_mnist_trial_with_membrane_capture(exc_rates, [], path_comp, path_con, params, lc11_ids)
-        
-        features = [v_dict.get(lc_id, params['v_0']/mV) for lc_id in lc11_ids]
-        X_test_features.append(features)
-        
-    X_test_features = np.array(X_test_features)
+    # 5. Simulate & Test Test Set (Can also be parallelized or kept sequential)
+    print(f">>> Simulating Brian 2 network for {n_test} MNIST Test images...")
+    test_results = Parallel(n_jobs=n_jobs, backend='loky', verbose=5)(
+        delayed(process_single_train_image)(
+            X_test_imgs[idx], y_test[idx], sensory_ids, df_comp_index, path_comp, path_con, params, lc11_ids
+        ) for idx in range(n_test)
+    )
+    
+    X_test_features = np.array(test_results)
     X_test_scaled = scaler.transform(X_test_features)
     
     test_preds = classifier.predict(X_test_scaled)
