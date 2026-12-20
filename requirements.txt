@@ -16,3 +16,6 @@ typing_extensions
 
 pyarrow 
 fastparquet
+
+torch
+torchvision
