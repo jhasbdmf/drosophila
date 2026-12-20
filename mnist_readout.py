@@ -14,7 +14,9 @@ from sklearn.metrics import accuracy_score
 
 # Import from your model script
 from model import default_params, create_model, poi, silence
-from brian2 import Network, StateMonitor, mV, ms, Hz
+
+
+from brian2 import Network, StateMonitor, PoissonInput, mV, ms, Hz
 
 def parse_annotations(path_tsv):
     """Parses neuron annotations: sensory inputs where cell_type is 'R1-6' and LC11 readout neurons."""
@@ -50,7 +52,7 @@ def mnist_to_poisson_rates(image_tensor, sensory_ids, max_rate=150*Hz):
         rates[sid] = pixel_val * max_rate
         
     return rates
-
+'''
 def run_mnist_trial_with_membrane_capture(exc_rates, slnc, path_comp, path_con, params):
     """
     Custom trial runner that captures membrane potentials (v) of all neurons 
@@ -81,6 +83,10 @@ def run_mnist_trial_with_membrane_capture(exc_rates, slnc, path_comp, path_con, 
     
     net = Network(neu, syn, spk_mon, state_mon, *pois)
     net.run(duration=params['t_run'])
+
+    all_voltages = state_mon.v / mV
+    print("Network-wide Min V:", np.min(all_voltages), "Max V:", np.max(all_voltages))
+    print("Total recorded spikes across network:", len(spk_mon.i))
     
     final_v = state_mon.v[:, -1] / mV 
     
@@ -88,6 +94,104 @@ def run_mnist_trial_with_membrane_capture(exc_rates, slnc, path_comp, path_con, 
     v_dict = {i2flyid[i]: final_v[i] for i in range(len(final_v))}
     
     return v_dict
+'''
+
+'''
+def run_mnist_trial_with_membrane_capture(exc_rates, slnc, path_comp, path_con, params):
+    """
+    Custom trial runner that captures membrane potentials (v) of all neurons 
+    at the final time step of the simulation.
+    """
+    neu, syn, spk_mon = create_model(path_comp, path_con, params)
+    
+    df_comp = pd.read_csv(path_comp, index_col=0)
+    flyid2i = {j: i for i, j in enumerate(df_comp.index)}
+    
+    pois = []
+    for sid, rate in exc_rates.items():
+        if sid in flyid2i:
+            i = flyid2i[sid]
+            # Target 'g' (conductance) instead of 'v' so input drives the alpha-synapse equations properly
+            p = PoissonInput(
+                target=neu[i],
+                target_var='g',
+                N=1,
+                rate=rate,
+                weight=params['w_syn'] * params['f_poi']
+            )
+            neu[i].rfc = 0 * ms
+            pois.append(p)
+            
+    syn = silence([flyid2i[s] for s in slnc if s in flyid2i], syn)
+    
+    state_mon = StateMonitor(neu, 'v', record=True)
+    
+    net = Network(neu, syn, spk_mon, state_mon, *pois)
+    net.run(duration=params['t_run'])
+    
+    # Diagnostic checks to verify the network is waking up and spiking
+    all_voltages = state_mon.v / mV
+    print("Network-wide Min V:", np.min(all_voltages), "Max V:", np.max(all_voltages))
+    print("Total recorded spikes across network:", len(spk_mon.i))
+    
+    # Extract final membrane potentials at the last recorded time step
+    final_v = state_mon.v[:, -1] / mV 
+    
+    i2flyid = {i: j for i, j in enumerate(df_comp.index)}
+    v_dict = {i2flyid[i]: final_v[i] for i in range(len(final_v))}
+    
+    return v_dict
+'''
+
+def run_mnist_trial_with_membrane_capture(exc_rates, slnc, path_comp, path_con, params):
+    """
+    Custom trial runner that captures membrane potentials (v) of all neurons 
+    at the final time step of the simulation.
+    """
+    neu, syn, spk_mon = create_model(path_comp, path_con, params)
+    
+    df_comp = pd.read_csv(path_comp, index_col=0)
+    # Ensure index type matches string formatting of IDs
+    df_comp.index = df_comp.index.astype(str).str.split('.').str[0]
+    flyid2i = {j: i for i, j in enumerate(df_comp.index)}
+    
+    pois = []
+    attached_count = 0
+    for sid, rate in exc_rates.items():
+        if sid in flyid2i:
+            i = flyid2i[sid]
+            p = PoissonInput(
+                target=neu[i],
+                target_var='g',
+                N=1,
+                rate=rate,
+                weight=params['w_syn'] * params['f_poi']
+            )
+            neu[i].rfc = 0 * ms
+            pois.append(p)
+            attached_count += 1
+            
+    print(f">>> [DEBUG] Successfully attached Poisson input to {attached_count} out of {len(exc_rates)} sensory neurons.")
+            
+    syn = silence([flyid2i[s] for s in slnc if s in flyid2i], syn)
+    
+    state_mon = StateMonitor(neu, 'v', record=True)
+    
+    net = Network(neu, syn, spk_mon, state_mon, *pois)
+    net.run(duration=params['t_run'])
+    
+    # Diagnostic checks
+    all_voltages = state_mon.v / mV
+    print("Network-wide Min V:", np.min(all_voltages), "Max V:", np.max(all_voltages))
+    print("Total recorded spikes across network:", len(spk_mon.i))
+    
+    final_v = state_mon.v[:, -1] / mV 
+    
+    i2flyid = {i: j for i, j in enumerate(df_comp.index)}
+    v_dict = {i2flyid[i]: final_v[i] for i in range(len(final_v))}
+    
+    return v_dict
+
 
 def get_diverse_samples(dataset, n_samples):
     """Grabs a set of indices ensuring a diverse spread of different digit classes."""
