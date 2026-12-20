@@ -64,46 +64,25 @@ def get_diverse_samples(dataset, n_samples, rng=None):
     lbls = targets[chosen_indices]
     return imgs, lbls
 
-def simulate_batch(img_batch, sensory_indices, l2_indices, path_comp, path_con, params):
-    """
-    Builds the Brian2 network ONCE, then uses net.store() / net.restore()
-    and a single vectorized PoissonGroup(784) to run a batch of images rapidly.
-    """
+def build_simulation_network(sensory_indices, lc11_indices, path_comp, path_con, params):
+    """Builds the Brian2 network once and returns net, poi_grp, and neu references for fast updates."""
     neu, syn, spk_mon = create_model(path_comp, path_con, params)
     
     # Disable refractory period for driven sensory targets
     neu.rfc[sensory_indices] = 0 * ms
     
-    # Vectorized PoissonGroup instead of 784 slow individual PoissonInput objects
+    # Vectorized PoissonGroup
     n_inp = len(sensory_indices)
     poi_grp = PoissonGroup(n_inp, rates=np.zeros(n_inp)*Hz)
     poi_syn = Synapses(poi_grp, neu, on_pre='g_post += w_poi', namespace={'w_poi': params['w_syn'] * params['f_poi']})
     poi_syn.connect(i=np.arange(n_inp), j=sensory_indices)
     
     net = Network(neu, syn, poi_grp, poi_syn)
-    net.store('initial')
-    
-    batch_features = []
-    for flat_img in img_batch:
-        net.restore('initial')
-        # Map 784 pixels directly to firing rates
-        poi_grp.rates = (flat_img[:n_inp] * params['r_poi'])
-        net.run(duration=params['t_run'])
-        
-        # Read final membrane potential directly from NeuronGroup for L2 population
-        final_v = (neu.v[:] / mV)[l2_indices]
-        batch_features.append(final_v)
-        
-    return batch_features
-
-def run_simulations(imgs, sensory_indices, l2_indices, path_comp, path_con, params):
-    # Runs efficiently in a single optimized sequential process
-    batch_features = simulate_batch(imgs, sensory_indices, l2_indices, path_comp, path_con, params)
-    return np.array(batch_features)
+    return net, poi_grp, neu
 
 def main():
-    n_train = 10
-    n_test = 10
+    n_train = 100
+    n_test = 20
 
     path_comp = Path("2023_03_23_completeness_630_final.csv")
     path_con = Path("2023_03_23_connectivity_630_final.parquet")
@@ -112,7 +91,7 @@ def main():
     readouts_dir.mkdir(exist_ok=True)
     
     params = default_params.copy()
-    params['t_run'] = 150 * ms    # Shorter run time is sufficient for 1-hop L2 neurons
+    params['t_run'] = 150 * ms    
     params['r_poi'] = 400 * Hz    
     params['f_poi'] = 600         
     
@@ -141,15 +120,38 @@ def main():
     print(f"    Train labels distribution: {np.bincount(y_train)}")
     print(f"    Test labels distribution:  {np.bincount(y_test)}")
 
-    print(f">>> Simulating {n_train} Train images for L2 readout...")
-    X_train_features = run_simulations(X_train_imgs, sensory_indices, l2_indices, path_comp, path_con, params)
+    # Initialize network structure once
+    print(">>> Initializing Brian 2 network structure...")
+    net, poi_grp, neu = build_simulation_network(sensory_indices, l2_indices, path_comp, path_con, params)
+    net.store('initial')
+
+    # 3. Simulate Train Set (Individual printed loop)
+    print(f">>> Simulating Brian 2 network for {n_train} MNIST Train images...")
+    X_train_features = []
+    n_inp = len(sensory_indices)
+    
+    for idx, flat_img in enumerate(X_train_imgs):
+        print(f"    Processing train image {idx+1}/{n_train} (Label: {y_train[idx]})")
+        net.restore('initial')
+        poi_grp.rates = (flat_img[:n_inp] * params['r_poi'])
+        net.run(duration=params['t_run'])
+        
+        final_v = (neu.v[:] / mV)[l2_indices]
+        X_train_features.append(final_v)
+        
+    X_train_features = np.array(X_train_features)
     print("    Feature stats -> Min:", np.min(X_train_features), "| Max:", np.max(X_train_features), "| Mean:", np.mean(X_train_features))
 
+    # 4. Train Multinomial Logistic Regression Readout
+    print(">>> Training Multinomial Logistic Regression readout on L2 membrane potentials...")
     scaler = StandardScaler()
     X_train_scaled = scaler.fit_transform(X_train_features)
+    
     classifier = LogisticRegression(C=0.1, max_iter=5000)
     classifier.fit(X_train_scaled, y_train)
-    print(f"    Train Accuracy: {accuracy_score(y_train, classifier.predict(X_train_scaled)) * 100:.1f}%")
+    
+    train_preds = classifier.predict(X_train_scaled)
+    print(f"    Train Accuracy: {accuracy_score(y_train, train_preds) * 100:.1f}%")
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     checkpoint_path = readouts_dir / f"readout_l2_{timestamp}.pkl"
@@ -157,8 +159,20 @@ def main():
         pickle.dump({'classifier': classifier, 'scaler': scaler}, f)
     print(f">>> Saved L2 readout checkpoint to {checkpoint_path}")
 
-    print(f">>> Simulating {n_test} Test images for L2 readout...")
-    X_test_features = run_simulations(X_test_imgs, sensory_indices, l2_indices, path_comp, path_con, params)
+    # 5. Simulate & Test Test Set (Individual printed loop)
+    print(f">>> Simulating Brian 2 network for {n_test} MNIST Test images...")
+    X_test_features = []
+    
+    for idx, flat_img in enumerate(X_test_imgs):
+        print(f"    Processing test image {idx+1}/{n_test} (Label: {y_test[idx]})")
+        net.restore('initial')
+        poi_grp.rates = (flat_img[:n_inp] * params['r_poi'])
+        net.run(duration=params['t_run'])
+        
+        final_v = (neu.v[:] / mV)[l2_indices]
+        X_test_features.append(final_v)
+        
+    X_test_features = np.array(X_test_features)
     test_preds = classifier.predict(scaler.transform(X_test_features))
     print(f"    Test Accuracy: {accuracy_score(y_test, test_preds) * 100:.1f}%")
     print(f"    Preds: {test_preds}\n    True : {y_test}")
