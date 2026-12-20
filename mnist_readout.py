@@ -5,7 +5,6 @@ import pandas as pd
 import torch
 from torchvision import datasets, transforms
 from pathlib import Path
-import glob
 from datetime import datetime
 import pickle
 
@@ -139,7 +138,6 @@ def main():
     # Configuration parameters for subset sizes
     n_train = 10
     n_test = 10
-    train_from_scratch = False  # Set to True if you want to force retraining a new model
 
     # Paths pointing to your actual 630 dataset files
     path_comp = Path("2023_03_23_completeness_630_final.csv")
@@ -176,71 +174,54 @@ def main():
     X_test_imgs, y_test = get_diverse_samples(test_dataset, n_test, rng=test_rng)
     print(f"    Test labels distribution: {np.bincount(y_test)}")
 
-    classifier = None
-    scaler = None
+    # ALWAYS TRAIN FROM SCRATCH (Ignoring past checkpoints during startup)
+    print(">>> Forcing training of a new readout model from scratch...")
 
-    # Check for existing checkpoint if train_from_scratch is False
-    checkpoint_files = sorted(glob.glob(str(readouts_dir / "readout_*.pkl")))
-    if checkpoint_files and not train_from_scratch:
-        latest_checkpoint = checkpoint_files[-1]
-        print(f">>> Found existing checkpoint: {latest_checkpoint}. Loading latest readout model...")
-        with open(latest_checkpoint, 'rb') as f:
-            checkpoint_data = pickle.load(f)
-            classifier = checkpoint_data['classifier']
-            scaler = checkpoint_data['scaler']
-            
-        train_dataset_dummy = datasets.MNIST(root='./data', train=True, download=True, transform=transform)
-        _, y_train_dummy = get_diverse_samples(train_dataset_dummy, n_train)
-        print(f"    Train labels distribution (reference): {np.bincount(y_train_dummy)}")
-    else:
-        if train_from_scratch:
-            print(">>> train_from_scratch is True. Forcing retraining...")
-        else:
-            print(">>> No existing checkpoint found. Training a new readout model from scratch...")
+    # Load training dataset (Unseeded dynamic sampling)
+    train_dataset = datasets.MNIST(root='./data', train=True, download=True, transform=transform)
+    X_train_imgs, y_train = get_diverse_samples(train_dataset, n_train)
+    print(f"    Train labels distribution: {np.bincount(y_train)}")
+    
+    # 3. Simulate Train Set
+    print(f">>> Simulating Brian 2 network for {n_train} MNIST Train images (t_run = {params['t_run']})...")
+    X_train_features = []
+    for idx, img in enumerate(X_train_imgs):
+        print(f"    Processing train image {idx+1}/{n_train} (Label: {y_train[idx]})")
+        exc_rates = mnist_to_poisson_rates(img, sensory_ids, df_comp_index, max_rate=params['r_poi'])
+        v_dict = run_mnist_trial_with_membrane_capture(exc_rates, [], path_comp, path_con, params, lc11_ids)
+        
+        features = [v_dict.get(lc_id, params['v_0']/mV) for lc_id in lc11_ids]
+        X_train_features.append(features)
+        
+    X_train_features = np.array(X_train_features)
+    
+    # Diagnostic feature check
+    print("    Feature stats -> Min:", np.min(X_train_features), "| Max:", np.max(X_train_features), "| Mean:", np.mean(X_train_features))
 
-        # Load training dataset (Completely unseeded/dynamic sampling for train images)
-        train_dataset = datasets.MNIST(root='./data', train=True, download=True, transform=transform)
-        X_train_imgs, y_train = get_diverse_samples(train_dataset, n_train)
-        print(f"    Train labels distribution: {np.bincount(y_train)}")
-        
-        # 3. Simulate Train Set
-        print(f">>> Simulating Brian 2 network for {n_train} MNIST Train images (t_run = {params['t_run']})...")
-        X_train_features = []
-        for idx, img in enumerate(X_train_imgs):
-            print(f"    Processing train image {idx+1}/{n_train} (Label: {y_train[idx]})")
-            exc_rates = mnist_to_poisson_rates(img, sensory_ids, df_comp_index, max_rate=params['r_poi'])
-            v_dict = run_mnist_trial_with_membrane_capture(exc_rates, [], path_comp, path_con, params, lc11_ids)
-            
-            features = [v_dict.get(lc_id, params['v_0']/mV) for lc_id in lc11_ids]
-            X_train_features.append(features)
-            
-        X_train_features = np.array(X_train_features)
-        
-        # Diagnostic feature check
-        print("    Feature stats -> Min:", np.min(X_train_features), "| Max:", np.max(X_train_features), "| Mean:", np.mean(X_train_features))
+    # 4. Train Multinomial Logistic Regression Readout
+    print(">>> Training Multinomial Logistic Regression readout on LC11 membrane potentials...")
+    scaler = StandardScaler()
+    X_train_scaled = scaler.fit_transform(X_train_features)
+    
+    classifier = LogisticRegression(
+        multi_class='multinomial', 
+        solver='lbfgs', 
+        C=0.01,          
+        max_iter=5000
+    )
+    classifier.fit(X_train_scaled, y_train)
+    
+    train_preds = classifier.predict(X_train_scaled)
+    print(f"    Train Accuracy: {accuracy_score(y_train, train_preds) * 100:.1f}%")
 
-        # 4. Train Multinomial Logistic Regression Readout
-        print(">>> Training Multinomial Logistic Regression readout on LC11 membrane potentials...")
-        scaler = StandardScaler()
-        X_train_scaled = scaler.fit_transform(X_train_features)
-        
-        classifier = LogisticRegression(
-            multi_class='multinomial', 
-            solver='lbfgs', 
-            C=0.01,          
-            max_iter=5000
-        )
-        classifier.fit(X_train_scaled, y_train)
-        
-        train_preds = classifier.predict(X_train_scaled)
-        print(f"    Train Accuracy: {accuracy_score(y_train, train_preds) * 100:.1f}%")
-
-        # Save checkpoint with timestamp
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        checkpoint_path = readouts_dir / f"readout_{timestamp}.pkl"
-        print(f">>> Saving readout checkpoint to {checkpoint_path}...")
-        with open(checkpoint_path, 'wb') as f:
-            pickle.dump({'classifier': classifier, 'scaler': scaler}, f)
+    # Save checkpoint with timestamp after training
+    readouts_dir = Path("readouts")
+    readouts_dir.mkdir(exist_ok=True)
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    checkpoint_path = readouts_dir / f"readout_{timestamp}.pkl"
+    print(f">>> Saving new readout checkpoint to {checkpoint_path}...")
+    with open(checkpoint_path, 'wb') as f:
+        pickle.dump({'classifier': classifier, 'scaler': scaler}, f)
 
     # 5. Simulate & Test Test Set
     print(f">>> Simulating Brian 2 network for {n_test} MNIST Test images (t_run = {params['t_run']})...")
