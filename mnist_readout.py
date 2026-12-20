@@ -81,8 +81,8 @@ def build_simulation_network(sensory_indices, lc11_indices, path_comp, path_con,
     return net, poi_grp, neu
 
 def main():
-    n_train = 100
-    n_test = 20
+    n_train = 1000
+    n_test = 500
 
     path_comp = Path("2023_03_23_completeness_630_final.csv")
     path_con = Path("2023_03_23_connectivity_630_final.parquet")
