@@ -27,10 +27,7 @@ from brian2 import prefs
 # Automatically configure target based on platform
 if sys.platform.startswith('linux'):
     # Bypass ccache wrapper on Linux cluster nodes to ensure Cython test passes
-    if os.path.exists('/usr/bin/g++'):
-        os.environ['CC'] = '/usr/bin/g++'
-        os.environ['CXX'] = '/usr/bin/g++'
-    prefs.codegen.target = 'cython'
+   prefs.codegen.target = 'numpy'
 else:
     # On Windows / Mac, try cython first, but let Brian handle it or fallback safely
     prefs.codegen.target = 'cython'
