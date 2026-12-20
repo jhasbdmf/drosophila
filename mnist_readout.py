@@ -1,10 +1,11 @@
+import sys
+import os
 import numpy as np
 import pandas as pd
 import torch
 from torchvision import datasets, transforms
 from pathlib import Path
 import glob
-import os
 from datetime import datetime
 import pickle
 
@@ -12,25 +13,16 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import accuracy_score
 
+# Automatically configure target based on platform to prevent Linux cluster compiler errors
+from brian2 import prefs
+if sys.platform.startswith('linux'):
+    prefs.codegen.target = 'numpy'
+else:
+    prefs.codegen.target = 'cython'
+
 # Import from your model script
 from model import default_params, create_model, poi, silence
 from brian2 import Network, StateMonitor, PoissonInput, mV, ms, Hz
-
-
-#prefs.codegen.target = 'cpp'
-#prefs.devices.cpp_standalone.openmp_threads = 6  
-
-import sys
-
-from brian2 import prefs
-
-# Automatically configure target based on platform
-if sys.platform.startswith('linux'):
-    # Bypass ccache wrapper on Linux cluster nodes to ensure Cython test passes
-   prefs.codegen.target = 'numpy'
-else:
-    # On Windows / Mac, try cython first, but let Brian handle it or fallback safely
-    prefs.codegen.target = 'cython'
 
 def parse_annotations(path_tsv):
     """Parses neuron annotations: sensory inputs where cell_type is 'R1-6' and LC11 readout neurons."""
@@ -78,59 +70,11 @@ def mnist_to_poisson_rates(image_tensor, sensory_ids, df_comp_index, max_rate=30
         
     return rates
 
-
-'''
-def run_mnist_trial_with_membrane_capture(exc_rates, slnc, path_comp, path_con, params):
-    """
-    Custom trial runner that captures membrane potentials (v) of all neurons 
-    at the final time step of the simulation.
-    """
-    neu, syn, spk_mon = create_model(path_comp, path_con, params)
-    
-    df_comp = pd.read_csv(path_comp, index_col=0)
-    df_comp.index = df_comp.index.astype(str).str.split('.').str[0]
-    flyid2i = {j: i for i, j in enumerate(df_comp.index)}
-    
-    pois = []
-    attached_count = 0
-    for sid, rate in exc_rates.items():
-        if sid in flyid2i:
-            i = flyid2i[sid]
-            p = PoissonInput(
-                target=neu[i],
-                target_var='g',
-                N=1,
-                rate=rate,
-                weight=params['w_syn'] * params['f_poi']
-            )
-            neu[i].rfc = 0 * ms
-            pois.append(p)
-            attached_count += 1
-            
-    print(f">>> [DEBUG] Successfully attached Poisson input to {attached_count} sensory neurons.")
-            
-    syn = silence([flyid2i[s] for s in slnc if s in flyid2i], syn)
-    
-    state_mon = StateMonitor(neu, 'v', record=True)
-    
-    net = Network(neu, syn, spk_mon, state_mon, *pois)
-    
-    print(">>> Compiling and running Brian 2 network trial...")
-    net.run(duration=params['t_run'])
-    
-    all_voltages = state_mon.v / mV
-    print("Network-wide Min V:", np.min(all_voltages), "Max V:", np.max(all_voltages))
-    print("Total recorded spikes across network:", len(spk_mon.i))
-    
-    final_v = state_mon.v[:, -1] / mV 
-    
-    i2flyid = {i: j for i, j in enumerate(df_comp.index)}
-    v_dict = {i2flyid[i]: final_v[i] for i in range(len(final_v))}
-    
-    return v_dict
-'''
-
 def run_mnist_trial_with_membrane_capture(exc_rates, slnc, path_comp, path_con, params, lc11_ids):
+    """
+    Custom trial runner that captures membrane potentials (v) ONLY for LC11 neurons 
+    to prevent memory overflow and OOM crashes.
+    """
     neu, syn, spk_mon = create_model(path_comp, path_con, params)
     
     df_comp = pd.read_csv(path_comp, index_col=0)
@@ -265,7 +209,7 @@ def main():
         for idx, img in enumerate(X_train_imgs):
             print(f"    Processing train image {idx+1}/{n_train} (Label: {y_train[idx]})")
             exc_rates = mnist_to_poisson_rates(img, sensory_ids, df_comp_index, max_rate=params['r_poi'])
-            v_dict = run_mnist_trial_with_membrane_capture(exc_rates, [], path_comp, path_con, params)
+            v_dict = run_mnist_trial_with_membrane_capture(exc_rates, [], path_comp, path_con, params, lc11_ids)
             
             features = [v_dict.get(lc_id, params['v_0']/mV) for lc_id in lc11_ids]
             X_train_features.append(features)
@@ -304,7 +248,7 @@ def main():
     for idx, img in enumerate(X_test_imgs):
         print(f"    Processing test image {idx+1}/{n_test} (Label: {y_test[idx]})")
         exc_rates = mnist_to_poisson_rates(img, sensory_ids, df_comp_index, max_rate=params['r_poi'])
-        v_dict = run_mnist_trial_with_membrane_capture(exc_rates, [], path_comp, path_con, params)
+        v_dict = run_mnist_trial_with_membrane_capture(exc_rates, [], path_comp, path_con, params, lc11_ids)
         
         features = [v_dict.get(lc_id, params['v_0']/mV) for lc_id in lc11_ids]
         X_test_features.append(features)
