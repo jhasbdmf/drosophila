@@ -4,7 +4,6 @@ jupyter
 ipykernel
 pandas
 joblib
-pyarrow
 matplotlib-inline
 ipython
 jupyter_client
