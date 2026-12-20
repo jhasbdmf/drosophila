@@ -85,16 +85,39 @@ def run_mnist_trial_with_membrane_capture(exc_rates, slnc, path_comp, path_con, 
     
     return v_dict
 
-def main():
-    # Paths (adjust these variables to point to your actual dataset files)
-    #path_comp = Path("path/to/completeness_materialization.csv")
-    #path_con = Path("path/to/connectivity.parquet")
-    #path_tsv = Path("Supplemental_file1_neuron_annotations.tsv")
+def get_diverse_samples(dataset, n_samples):
+    """Grabs a set of indices ensuring a diverse spread of different digit classes."""
+    targets = np.array([dataset[i][1] for i in range(len(dataset))])
+    chosen_indices = []
     
+    # Try to pick unique classes first for maximum variety
+    unique_classes = np.unique(targets)
+    for c in unique_classes:
+        idx = np.where(targets == c)[0][0]
+        chosen_indices.append(idx)
+        if len(chosen_indices) == n_samples:
+            break
+            
+    # If we need more samples, grab random remaining ones
+    if len(chosen_indices) < n_samples:
+        remaining = np.setdiff1d(np.arange(len(dataset)), chosen_indices)
+        extra = np.random.choice(remaining, n_samples - len(chosen_indices), replace=False)
+        chosen_indices.extend(extra)
+        
+    imgs = [dataset[i][0] for i in chosen_indices]
+    lbls = np.array([dataset[i][1] for i in chosen_indices])
+    return imgs, lbls
+
+def main():
+    # Configuration parameters for subset sizes
+    n_train = 100
+    n_test = 20
+
+    # Paths pointing to your actual 630 dataset files
     path_comp = Path("2023_03_23_completeness_630_final.csv")
     path_con = Path("2023_03_23_connectivity_630_final.parquet")
     path_tsv = Path("Supplemental_file1_neuron_annotations.tsv")
-
+    
     # Configure parameters
     params = default_params.copy()
     params['n_run'] = 1           # Single trial per image
@@ -106,23 +129,20 @@ def main():
     if not sensory_ids or not lc11_ids:
         raise ValueError("Sensory or LC11 neuron lists are empty! Check annotation filters and column names.")
 
-    # 2. Load MNIST dataset (10 train, 10 test)
-    print(">>> Loading MNIST subset...")
+    # 2. Load MNIST dataset and sample diverse subsets
+    print(f">>> Loading MNIST dataset and sampling {n_train} train / {n_test} test images...")
     transform = transforms.Compose([transforms.ToTensor(), transforms.Normalize((0,), (1,))])
     train_dataset = datasets.MNIST(root='./data', train=True, download=True, transform=transform)
     test_dataset = datasets.MNIST(root='./data', train=False, download=True, transform=transform)
-
-    n_train = 100
-    n_test = 20
     
-    X_train_imgs = [train_dataset[i][0] for i in range(n_train)]
-    y_train = np.array([train_dataset[i][1] for i in range(n_train)])
+    X_train_imgs, y_train = get_diverse_samples(train_dataset, n_train)
+    X_test_imgs, y_test = get_diverse_samples(test_dataset, n_test)
     
-    X_test_imgs = [test_dataset[i][0] for i in range(n_test)]
-    y_test = np.array([test_dataset[i][1] for i in range(n_test)])
+    print(f"    Train labels distribution: {np.bincount(y_train)}")
+    print(f"    Test labels distribution:  {np.bincount(y_test)}")
     
-    # 3. Simulate Train Set (50 ms per image)
-    print(f">>> Simulating Brian 2 network for MNIST Train images (t_run = {params['t_run']})...")
+    # 3. Simulate Train Set
+    print(f">>> Simulating Brian 2 network for {n_train} MNIST Train images (t_run = {params['t_run']})...")
     X_train_features = []
     for idx, img in enumerate(X_train_imgs):
         print(f"    Processing train image {idx+1}/{n_train} (Label: {y_train[idx]})")
@@ -134,16 +154,21 @@ def main():
         
     X_train_features = np.array(X_train_features)
     
-    # 4. Train Multinomial Logistic Regression Readout
+    # 4. Train Multinomial Logistic Regression Readout with L2 Regularization
     print(">>> Training Multinomial Logistic Regression readout on LC11 membrane potentials...")
-    classifier = LogisticRegression(multi_class='multinomial', solver='lbfgs', max_iter=1000)
+    classifier = LogisticRegression(
+        multi_class='multinomial', 
+        solver='lbfgs', 
+        C=1.0,           # Regularization strength to prevent collapsing onto a single class
+        max_iter=2000
+    )
     classifier.fit(X_train_features, y_train)
     
     train_preds = classifier.predict(X_train_features)
     print(f"    Train Accuracy: {accuracy_score(y_train, train_preds) * 100:.1f}%")
     
     # 5. Simulate & Test Test Set
-    print(f">>> Simulating Brian 2 network for MNIST Test images (t_run = {params['t_run']})...")
+    print(f">>> Simulating Brian 2 network for {n_test} MNIST Test images (t_run = {params['t_run']})...")
     X_test_features = []
     for idx, img in enumerate(X_test_imgs):
         print(f"    Processing test image {idx+1}/{n_test} (Label: {y_test[idx]})")
@@ -157,7 +182,7 @@ def main():
     
     test_preds = classifier.predict(X_test_features)
     print(f"    Test Accuracy: {accuracy_score(y_test, test_preds) * 100:.1f}%")
-    print("    Predictions vs Ground Truth:")
+    print("    Predictions vs Ground Truth Summary:")
     print(f"    Preds: {test_preds}")
     print(f"    True : {y_test}")
 
