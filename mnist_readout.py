@@ -91,7 +91,7 @@ def simulate_batch(img_batch, sensory_indices, lc11_indices, path_comp, path_con
         batch_features.append(final_v)
         
     return batch_features
-
+'''
 def run_parallel_simulations(imgs, sensory_indices, lc11_indices, path_comp, path_con, params, n_jobs):
     # Split images into chunks so each worker builds the model only ONCE
     chunks = [imgs[i::n_jobs] for i in range(n_jobs) if len(imgs[i::n_jobs]) > 0]
@@ -105,11 +105,17 @@ def run_parallel_simulations(imgs, sensory_indices, lc11_indices, path_comp, pat
         for item_idx, feat in enumerate(chunk_res):
             ordered_features[worker_idx + item_idx * len(chunks)] = feat
     return np.array(ordered_features)
+'''
+def run_parallel_simulations(imgs, sensory_indices, lc11_indices, path_comp, path_con, params, n_jobs):
+    # Runs efficiently in a single optimized process
+    batch_features = simulate_batch(imgs, sensory_indices, lc11_indices, path_comp, path_con, params)
+    return np.array(batch_features)
 
 def main():
     # Cap workers to a safe number (e.g. up to 8) so RAM doesn't overflow (~1.5GB per worker)
     total_cpus = os.cpu_count() or 1
-    n_jobs = min(8, max(1, int(total_cpus * 0.5)))
+    #n_jobs = min(8, max(1, int(total_cpus * 0.5)))
+    n_jobs = 1
     print(f">>> Detected {total_cpus} cores. Using {n_jobs} isolated worker processes (safe RAM footprint).")
 
     n_train = 10
