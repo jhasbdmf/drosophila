@@ -19,3 +19,4 @@ fastparquet
 
 torch
 torchvision
+scikit-learn
