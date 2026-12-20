@@ -141,7 +141,7 @@ def main():
     # Automatically detect available CPUs and assign 80% to parallel execution
     total_cpus = os.cpu_count() or 1
     n_jobs = max(1, int(total_cpus * 0.8))
-    print(f">>> Detected {total_cpus} available CPU cores. Utilizing {n_jobs} cores (80%) for parallel training.")
+    print(f">>> Detected {total_cpus} available CPU cores. Utilizing {n_jobs} cores (80%) with THREADING backend.")
 
     # Configuration parameters for subset sizes
     n_train = 10
@@ -187,10 +187,10 @@ def main():
     X_train_imgs, y_train = get_diverse_samples(train_dataset, n_train)
     print(f"    Train labels distribution: {np.bincount(y_train)}")
     
-    # 3. Simulate Train Set in Parallel across 80% of CPU cores
-    print(f">>> Simulating Brian 2 network for {n_train} MNIST Train images in parallel using {n_jobs} cores...")
+    # 3. Simulate Train Set in Parallel using THREADING backend
+    print(f">>> Simulating Brian 2 network for {n_train} MNIST Train images in parallel using threading ({n_jobs} threads)...")
     
-    results = Parallel(n_jobs=n_jobs, backend='loky', verbose=10)(
+    results = Parallel(n_jobs=n_jobs, backend='threading', verbose=10)(
         delayed(process_single_train_image)(
             X_train_imgs[idx], y_train[idx], sensory_ids, df_comp_index, path_comp, path_con, params, lc11_ids
         ) for idx in range(n_train)
@@ -222,9 +222,9 @@ def main():
     with open(checkpoint_path, 'wb') as f:
         pickle.dump({'classifier': classifier, 'scaler': scaler}, f)
 
-    # 5. Simulate & Test Test Set (Can also be parallelized or kept sequential)
-    print(f">>> Simulating Brian 2 network for {n_test} MNIST Test images...")
-    test_results = Parallel(n_jobs=n_jobs, backend='loky', verbose=5)(
+    # 5. Simulate & Test Test Set using THREADING backend
+    print(f">>> Simulating Brian 2 network for {n_test} MNIST Test images in parallel...")
+    test_results = Parallel(n_jobs=n_jobs, backend='threading', verbose=5)(
         delayed(process_single_train_image)(
             X_test_imgs[idx], y_test[idx], sensory_ids, df_comp_index, path_comp, path_con, params, lc11_ids
         ) for idx in range(n_test)
