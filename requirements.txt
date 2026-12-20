@@ -13,6 +13,7 @@ traitlets
 six
 python-dateutil
 typing_extensions
+sympy==1.13.1
 torch
 torchvision
 scikit-learn
