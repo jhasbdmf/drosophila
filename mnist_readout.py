@@ -112,8 +112,8 @@ def get_diverse_samples(dataset, n_samples):
 
 def main():
     # Configuration parameters for subset sizes
-    n_train = 500
-    n_test = 50
+    n_train = 10
+    n_test = 10
     train_from_scratch = False  # Set to True if you want to force retraining a new model
 
     # Paths pointing to your actual 630 dataset files
@@ -128,7 +128,9 @@ def main():
     # Configure parameters
     params = default_params.copy()
     params['n_run'] = 1           
-    params['t_run'] = 150 * ms    # Stimulation duration set to 150 ms
+    params['t_run'] = 300 * ms
+    params['f_poi'] = 500
+    params['r_poi'] = 300 * Hz     # Stimulation duration set to 150 ms
     
     # 1. Parse annotations
     sensory_ids, lc11_ids = parse_annotations(path_tsv)
