@@ -16,9 +16,24 @@ from sklearn.metrics import accuracy_score
 from model import default_params, create_model, poi, silence
 from brian2 import Network, StateMonitor, PoissonInput, mV, ms, Hz
 
-from brian2 import prefs
+
 #prefs.codegen.target = 'cpp'
 #prefs.devices.cpp_standalone.openmp_threads = 6  
+
+import sys
+
+from brian2 import prefs
+
+# Automatically configure target based on platform
+if sys.platform.startswith('linux'):
+    # Bypass ccache wrapper on Linux cluster nodes to ensure Cython test passes
+    if os.path.exists('/usr/bin/g++'):
+        os.environ['CC'] = '/usr/bin/g++'
+        os.environ['CXX'] = '/usr/bin/g++'
+    prefs.codegen.target = 'cython'
+else:
+    # On Windows / Mac, try cython first, but let Brian handle it or fallback safely
+    prefs.codegen.target = 'cython'
 
 def parse_annotations(path_tsv):
     """Parses neuron annotations: sensory inputs where cell_type is 'R1-6' and LC11 readout neurons."""
