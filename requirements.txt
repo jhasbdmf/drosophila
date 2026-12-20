@@ -1,9 +1,10 @@
 brian2
 numpy==1.24
-jupyter
-ipykernel
-pandas
+pandas<2.2.0
+cython
 joblib
+pyarrow<17.0.0
+fastparquet
 matplotlib-inline
 ipython
 jupyter_client
@@ -12,10 +13,6 @@ traitlets
 six
 python-dateutil
 typing_extensions
-
-pyarrow<17.0.0
-fastparquet
-
 torch
 torchvision
 scikit-learn
