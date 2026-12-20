@@ -46,7 +46,7 @@ def parse_annotations(path_tsv):
     
     return sensory_neurons, lc11_neurons
 
-def mnist_to_poisson_rates(image_tensor, sensory_ids, df_comp_index, max_rate=300*Hz):
+def mnist_to_poisson_rates(image_tensor, sensory_ids, df_comp_index, max_rate=400*Hz):
     """Flattens a 28x28 MNIST image (784 pixels) and maps pixels 1-to-1 
     to R1-6 sensory neurons that actually exist in the completeness dataframe index.
     """
@@ -150,12 +150,12 @@ def main():
     readouts_dir = Path("readouts")
     readouts_dir.mkdir(exist_ok=True)
     
-    # Configure parameters
+    # Configure parameters optimized for multi-hop propagation
     params = default_params.copy()
     params['n_run'] = 1           
-    params['t_run'] = 300 * ms    # Stimulation duration set to 300 ms
-    params['r_poi'] = 300 * Hz    # Increased input firing rate
-    params['f_poi'] = 500         # Increased synaptic weight scaling factor
+    params['t_run'] = 600 * ms    # Extended duration to 600 ms for 3-hop signal traversal
+    params['r_poi'] = 400 * Hz    # Increased input firing rate
+    params['f_poi'] = 600         # Increased synaptic weight scaling factor
     
     # 1. Parse annotations
     sensory_ids, lc11_ids = parse_annotations(path_tsv)
