@@ -24,7 +24,7 @@ from model import default_params, create_model
 from brian2 import Network, PoissonGroup, Synapses, mV, ms, Hz
 
 def parse_annotations(path_tsv):
-    """Parses neuron annotations: sensory inputs where cell_type is 'R1-6' and LC13 readout neurons."""
+    """Parses neuron annotations: sensory inputs where cell_type is 'R1-6' and L2 readout neurons."""
     print(f">>> Parsing annotations from {path_tsv}...")
     df = pd.read_csv(path_tsv, sep='\t', low_memory=False)
     
@@ -35,15 +35,14 @@ def parse_annotations(path_tsv):
     sensory_mask = df['cell_type'].astype(str).str.strip() == 'R1-6'
     sensory_neurons = df.loc[sensory_mask, 'root_id'].tolist()
     
-    # Find LC13 readout neurons
-    lc13_mask = df['cell_type'].astype(str).str.contains('LC13', case=False, na=False) | \
-                df['hemibrain_type'].astype(str).str.contains('LC13', case=False, na=False)
-    lc13_neurons = df.loc[lc13_mask, 'root_id'].tolist()
+    # Find L2 readout neurons
+    l2_mask = df['cell_type'].astype(str).str.strip() == 'L2'
+    l2_neurons = df.loc[l2_mask, 'root_id'].tolist()
     
     print(f"    Found {len(sensory_neurons)} sensory neurons (R1-6) in annotations.")
-    print(f"    Found {len(lc13_neurons)} LC13 neurons in annotations.")
+    print(f"    Found {len(l2_neurons)} L2 neurons in annotations.")
     
-    return sensory_neurons, lc13_neurons
+    return sensory_neurons, l2_neurons
 
 def get_diverse_samples(dataset, n_samples, rng=None):
     """Fast vectorized label lookup without transforming 60,000 images."""
@@ -65,7 +64,7 @@ def get_diverse_samples(dataset, n_samples, rng=None):
     lbls = targets[chosen_indices]
     return imgs, lbls
 
-def simulate_batch(img_batch, sensory_indices, lc13_indices, path_comp, path_con, params):
+def simulate_batch(img_batch, sensory_indices, l2_indices, path_comp, path_con, params):
     """
     Builds the Brian2 network ONCE, then uses net.store() / net.restore()
     and a single vectorized PoissonGroup(784) to run a batch of images rapidly.
@@ -91,15 +90,15 @@ def simulate_batch(img_batch, sensory_indices, lc13_indices, path_comp, path_con
         poi_grp.rates = (flat_img[:n_inp] * params['r_poi'])
         net.run(duration=params['t_run'])
         
-        # Read final membrane potential directly from NeuronGroup for LC13 population
-        final_v = (neu.v[:] / mV)[lc13_indices]
+        # Read final membrane potential directly from NeuronGroup for L2 population
+        final_v = (neu.v[:] / mV)[l2_indices]
         batch_features.append(final_v)
         
     return batch_features
 
-def run_simulations(imgs, sensory_indices, lc13_indices, path_comp, path_con, params):
+def run_simulations(imgs, sensory_indices, l2_indices, path_comp, path_con, params):
     # Runs efficiently in a single optimized sequential process
-    batch_features = simulate_batch(imgs, sensory_indices, lc13_indices, path_comp, path_con, params)
+    batch_features = simulate_batch(imgs, sensory_indices, l2_indices, path_comp, path_con, params)
     return np.array(batch_features)
 
 def main():
@@ -113,11 +112,11 @@ def main():
     readouts_dir.mkdir(exist_ok=True)
     
     params = default_params.copy()
-    params['t_run'] = 600 * ms    
+    params['t_run'] = 150 * ms    # Shorter run time is sufficient for 1-hop L2 neurons
     params['r_poi'] = 400 * Hz    
     params['f_poi'] = 600         
     
-    sensory_ids, lc13_ids = parse_annotations(path_tsv)
+    sensory_ids, l2_ids = parse_annotations(path_tsv)
     df_comp = pd.read_csv(path_comp, index_col=0)
     df_comp.index = df_comp.index.astype(str).str.split('.').str[0]
     flyid2i = {j: i for i, j in enumerate(df_comp.index)}
@@ -128,9 +127,9 @@ def main():
     selected_sensory_ids = subset_rng.choice(valid_sensory_ids, min(784, len(valid_sensory_ids)), replace=False)
     sensory_indices = np.array([flyid2i[sid] for sid in selected_sensory_ids])
     
-    # Map LC13 IDs present in graph
-    lc13_indices = np.array([flyid2i[lid] for lid in lc13_ids if lid in flyid2i])
-    print(f"    Mapped {len(lc13_indices)} LC13 neurons into active graph indices.")
+    # Map L2 IDs present in graph
+    l2_indices = np.array([flyid2i[lid] for lid in l2_ids if lid in flyid2i])
+    print(f"    Mapped {len(l2_indices)} L2 neurons into active graph indices.")
 
     # Load MNIST (ToTensor already scales to [0.0, 1.0])
     transform = transforms.ToTensor()
@@ -142,8 +141,8 @@ def main():
     print(f"    Train labels distribution: {np.bincount(y_train)}")
     print(f"    Test labels distribution:  {np.bincount(y_test)}")
 
-    print(f">>> Simulating {n_train} Train images for LC13 readout...")
-    X_train_features = run_simulations(X_train_imgs, sensory_indices, lc13_indices, path_comp, path_con, params)
+    print(f">>> Simulating {n_train} Train images for L2 readout...")
+    X_train_features = run_simulations(X_train_imgs, sensory_indices, l2_indices, path_comp, path_con, params)
     print("    Feature stats -> Min:", np.min(X_train_features), "| Max:", np.max(X_train_features), "| Mean:", np.mean(X_train_features))
 
     scaler = StandardScaler()
@@ -153,13 +152,13 @@ def main():
     print(f"    Train Accuracy: {accuracy_score(y_train, classifier.predict(X_train_scaled)) * 100:.1f}%")
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    checkpoint_path = readouts_dir / f"readout_lc13_{timestamp}.pkl"
+    checkpoint_path = readouts_dir / f"readout_l2_{timestamp}.pkl"
     with open(checkpoint_path, 'wb') as f:
         pickle.dump({'classifier': classifier, 'scaler': scaler}, f)
-    print(f">>> Saved LC13 readout checkpoint to {checkpoint_path}")
+    print(f">>> Saved L2 readout checkpoint to {checkpoint_path}")
 
-    print(f">>> Simulating {n_test} Test images for LC13 readout...")
-    X_test_features = run_simulations(X_test_imgs, sensory_indices, lc13_indices, path_comp, path_con, params)
+    print(f">>> Simulating {n_test} Test images for L2 readout...")
+    X_test_features = run_simulations(X_test_imgs, sensory_indices, l2_indices, path_comp, path_con, params)
     test_preds = classifier.predict(scaler.transform(X_test_features))
     print(f"    Test Accuracy: {accuracy_score(y_test, test_preds) * 100:.1f}%")
     print(f"    Preds: {test_preds}\n    True : {y_test}")
