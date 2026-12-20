@@ -78,6 +78,8 @@ def mnist_to_poisson_rates(image_tensor, sensory_ids, df_comp_index, max_rate=30
         
     return rates
 
+
+'''
 def run_mnist_trial_with_membrane_capture(exc_rates, slnc, path_comp, path_con, params):
     """
     Custom trial runner that captures membrane potentials (v) of all neurons 
@@ -125,6 +127,44 @@ def run_mnist_trial_with_membrane_capture(exc_rates, slnc, path_comp, path_con, 
     i2flyid = {i: j for i, j in enumerate(df_comp.index)}
     v_dict = {i2flyid[i]: final_v[i] for i in range(len(final_v))}
     
+    return v_dict
+'''
+
+def run_mnist_trial_with_membrane_capture(exc_rates, slnc, path_comp, path_con, params, lc11_ids):
+    neu, syn, spk_mon = create_model(path_comp, path_con, params)
+    
+    df_comp = pd.read_csv(path_comp, index_col=0)
+    df_comp.index = df_comp.index.astype(str).str.split('.').str[0]
+    flyid2i = {j: i for i, j in enumerate(df_comp.index)}
+    
+    pois = []
+    for sid, rate in exc_rates.items():
+        if sid in flyid2i:
+            i = flyid2i[sid]
+            p = PoissonInput(
+                target=neu[i],
+                target_var='g',
+                N=1,
+                rate=rate,
+                weight=params['w_syn'] * params['f_poi']
+            )
+            neu[i].rfc = 0 * ms
+            pois.append(p)
+            
+    syn = silence([flyid2i[s] for s in slnc if s in flyid2i], syn)
+    
+    # MEMORY OPTIMIZATION: Only record state monitor for LC11 neuron indices!
+    lc11_indices = [flyid2i[lc_id] for lc_id in lc11_ids if lc_id in flyid2i]
+    state_mon = StateMonitor(neu, 'v', record=lc11_indices)
+    
+    net = Network(neu, syn, spk_mon, state_mon, *pois)
+    net.run(duration=params['t_run'])
+    
+    # Extract final membrane potentials for LC11 neurons directly
+    final_v_matrix = state_mon.v / mV  # Shape: (len(lc11_indices), time_steps)
+    final_v_array = final_v_matrix[:, -1]
+    
+    v_dict = {lc11_ids[idx]: final_v_array[idx] for idx in range(len(lc11_indices))}
     return v_dict
 
 def get_diverse_samples(dataset, n_samples, rng=None):
