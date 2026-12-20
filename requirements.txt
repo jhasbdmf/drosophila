@@ -14,7 +14,7 @@ six
 python-dateutil
 typing_extensions
 
-pyarrow 
+pyarrow<17.0.0
 fastparquet
 
 torch
