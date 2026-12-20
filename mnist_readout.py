@@ -110,8 +110,8 @@ def get_diverse_samples(dataset, n_samples):
 
 def main():
     # Configuration parameters for subset sizes
-    n_train = 100
-    n_test = 20
+    n_train = 500
+    n_test = 50
 
     # Paths pointing to your actual 630 dataset files
     path_comp = Path("2023_03_23_completeness_630_final.csv")
@@ -121,7 +121,7 @@ def main():
     # Configure parameters
     params = default_params.copy()
     params['n_run'] = 1           # Single trial per image
-    params['t_run'] = 50 * ms     # Reduced trial / stimulation duration to 50 ms
+    params['t_run'] = 150 * ms     # Reduced trial / stimulation duration to 50 ms
     
     # 1. Parse annotations
     sensory_ids, lc11_ids = parse_annotations(path_tsv)
@@ -153,6 +153,10 @@ def main():
         X_train_features.append(features)
         
     X_train_features = np.array(X_train_features)
+
+    print("Min feature value:", np.min(X_train_features))
+    print("Max feature value:", np.max(X_train_features))
+    print("Mean feature value:", np.mean(X_train_features))
     
     # 4. Train Multinomial Logistic Regression Readout with L2 Regularization
     print(">>> Training Multinomial Logistic Regression readout on LC11 membrane potentials...")
